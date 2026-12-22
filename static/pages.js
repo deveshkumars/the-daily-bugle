@@ -9,7 +9,8 @@
   var turn = document.getElementById("turn");
   var back = document.getElementById("back"), next = document.getElementById("next");
   var BLOCKS = /^(H1|H2|H3|P|LI|UL|TR|TABLE|DIV)$/, HEADING = /^H[123]$/;
-  var WHOLE = /^(story|outlook)$/; /* classes kept in one piece */
+  var WHOLE = /^(story|outlook)( |$)/; /* classes kept in one piece */
+  var ALONE = /(^| )alone( |$)/; /* a story that gets a screen to itself */
   var OVERLAP = 40; /* repeated when something taller than the screen must be cut */
   var pages = [], current = 0, width = 0, height = 0;
 
@@ -33,7 +34,7 @@
   }
 
   function split(room) { /* fills pages with {from, to} */
-    var all = body.getElementsByTagName("*"), solid = [], breaks = [];
+    var all = body.getElementsByTagName("*"), solid = [], breaks = [], forced = [];
     var total = body.offsetHeight, from = 0, i, j, el, y, prev, best, clean;
     for (i = 0; i < all.length; i++) {
       el = all[i];
@@ -44,10 +45,16 @@
       }
       prev = before(el);
       if (prev && !HEADING.test(prev.tagName)) { breaks.push(y); }
+      if (prev && ALONE.test(el.className) && ALONE.test(prev.className)) { forced.push(y); }
     }
     pages = [];
-    while (total - from > room) {
+    for (;;) {
       best = 0;
+      for (i = 0; i < forced.length && !best; i++) {
+        if (forced[i] > from && forced[i] <= from + room) { best = forced[i]; }
+      }
+      if (best) { pages.push({ from: from, to: best }); from = best; continue; }
+      if (total - from <= room) { break; }
       for (i = 0; i < breaks.length; i++) {
         y = breaks[i];
         if (y <= from || y > from + room || y <= best) { continue; }

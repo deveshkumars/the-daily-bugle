@@ -72,8 +72,37 @@ class TextVersions(unittest.TestCase):
                "</channel></rss>").encode()
         now = dt.datetime(2026, 12, 20, 12, tzinfo=dt.timezone.utc)
         story, = build.parse_feed(raw, "NPR", now, text_only=True)
-        self.assertEqual((story["link"], story["text"]), ("https://text.npr.org/nx-s1-1", True))
+        self.assertEqual((story["link"], story["page"]),
+                         ("https://text.npr.org/nx-s1-1", "https://www.npr.org/2026/12/20/nx-s1-1/a"))
         self.assertEqual(len(build.parse_feed(raw, "NPR", now)), 2)
+
+
+class Previews(unittest.TestCase):
+    def test_takes_story_paragraphs_and_skips_captions(self):
+        page = """<html><body><p>Menu</p><div id="storytext" class="storytext">
+          <div class="bucketwrap image"><img src="x.jpg"><div class="caption">
+            <p>A photo caption.</p></div></div>
+          <p>First &amp; <a href="/x">linked</a> paragraph.</p>
+          <aside><p>Related story</p></aside>
+          <p>Second<br>paragraph.</p>
+        </div><p>Footer</p></body></html>"""
+        parser = build.StoryText()
+        parser.feed(page)
+        self.assertEqual(parser.paragraphs, ["First & linked paragraph.", "Second paragraph."])
+
+    def test_opening_keeps_whole_paragraphs_within_the_limit(self):
+        self.assertEqual(build.opening(["a" * 50, "b" * 40, "c" * 30], 100), ["a" * 50, "b" * 40])
+        self.assertEqual(len(build.opening(["word " * 100], 200)[0]), 200)
+        kept = build.opening(["a" * 400, "word " * 100], 800)
+        self.assertEqual(len(kept), 2)
+        self.assertTrue(kept[1].endswith("\u2026") and len(kept[1]) <= 400)
+        self.assertEqual(build.opening(["a" * 700, "word " * 100], 800), ["a" * 700])
+        self.assertEqual(build.opening([], 100), [])
+
+    def test_reuses_earlier_previews_without_fetching(self):
+        story = {"link": "https://text.npr.org/nx-s1-1", "page": "https://www.npr.org/x"}
+        build.add_previews([story], [{"link": story["link"], "preview": ["Kept."]}])
+        self.assertEqual(story["preview"], ["Kept."])
 
 
 class NewsPage(unittest.TestCase):
@@ -93,7 +122,17 @@ class NewsPage(unittest.TestCase):
         national = build.news_page(data, self.now, "national")
         self.assertIn('<td class=on><a href="news-national.html">National</a></td>', national)
         self.assertEqual(national.count('class="story"'), 10)
-        self.assertIn("| Full text", national)
+        self.assertNotIn("Full text", national)
+
+    def test_national_tab_shows_previews_one_story_to_a_screen(self):
+        story = dict(self.story("n", 10), preview=["One.", "Two."])
+        data = {p["id"]: {"weather": None, "news": [story]} for p in build.NEWS_SECTIONS}
+        national = build.news_page(data, self.now, "national")
+        self.assertIn('<div class="story alone">', national)
+        self.assertIn("<p>One.</p><p>Two.</p>", national)
+        everything = build.news_page(data, self.now)
+        self.assertNotIn("alone", everything)
+        self.assertNotIn("<p>One.</p>", everything)
 
     def test_older_data_without_national_still_builds(self):
         data = {c["id"]: {"weather": None, "news": []} for c in build.CITIES}
