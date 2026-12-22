@@ -50,6 +50,20 @@ CITIES = [
     },
 ]
 
+# Every NPR story has a plain-text copy at text.npr.org, which an old Kindle can read in full.
+NATIONAL = {
+    "id": "national",
+    "name": "National",
+    "feeds": [
+        ("NPR News", "https://feeds.npr.org/1001/rss.xml"),
+        ("NPR Politics", "https://feeds.npr.org/1014/rss.xml"),
+        ("NPR Technology", "https://feeds.npr.org/1019/rss.xml"),
+        ("NPR Business", "https://feeds.npr.org/1006/rss.xml"),
+    ],
+    "text_only": True,  # skip stories with no text version, such as photo galleries
+}
+NEWS_SECTIONS = CITIES + [NATIONAL]
+
 STORIES_PER_CITY = 12
 STORIES_PER_SOURCE = 5  # stops one busy feed from filling the page
 MAX_STORY_AGE = dt.timedelta(days=5)
@@ -118,7 +132,18 @@ def shorten(text, limit=SUMMARY_CHARS):
     return text[:limit].rsplit(" ", 1)[0].rstrip(" ,;:.-\u2013\u2014") + "\u2026"
 
 
-def parse_feed(raw, source, now):
+def text_version(link):
+    """A light text-only copy of a story the Kindle can open, or None.
+
+    npr.org/2026/12/21/nx-s1-6087207/slug -> text.npr.org/nx-s1-6087207
+    npr.org/2023/01/05/1147000000/slug    -> text.npr.org/1147000000
+    """
+    match = re.match(r"https?://(?:www\.)?npr\.org/(?:[\w-]+/)*\d{4}/\d{2}/\d{2}/"
+                     r"(nx-s\d+-\d+|\d{9,})(?:/|$)", link)
+    return f"https://text.npr.org/{match.group(1)}" if match else None
+
+
+def parse_feed(raw, source, now, text_only=False):
     stories = []
     for item in ET.fromstring(raw).iter("item"):
         title = plain(item.findtext("title"))
@@ -133,11 +158,15 @@ def parse_feed(raw, source, now):
             continue
         if now - when > MAX_STORY_AGE:
             continue
+        text_link = text_version(link)
+        if text_only and not text_link:
+            continue
         summary = plain(item.findtext("description"))
         summary = re.sub(r"\s*The post .* appeared first on .*$", "", summary)
         stories.append({
             "title": title,
-            "link": link,
+            "link": text_link or link,
+            "text": bool(text_link),
             "source": source,
             "when": min(when, now).astimezone(dt.timezone.utc).isoformat(),
             "summary": shorten(summary),
@@ -146,12 +175,12 @@ def parse_feed(raw, source, now):
     return stories[:STORIES_PER_SOURCE]
 
 
-def get_news(feeds, previous):
+def get_news(feeds, previous, text_only=False):
     now = dt.datetime.now(dt.timezone.utc)
     stories, failed = [], []
     for source, url in feeds:
         try:
-            found = parse_feed(fetch(url), source, now)
+            found = parse_feed(fetch(url), source, now, text_only)
             print(f"  {source}: {len(found)} stories")
         except Exception as error:
             print(f"  {source}: FAILED ({error}), reusing earlier stories")
@@ -196,6 +225,12 @@ def gather():
             "weather": weather,
             "news": get_news(city["feeds"], old.get("news", [])),
         }
+    print(NATIONAL["name"])
+    data[NATIONAL["id"]] = {
+        "weather": None,
+        "news": get_news(NATIONAL["feeds"], previous.get(NATIONAL["id"], {}).get("news", []),
+                         NATIONAL["text_only"]),
+    }
     return data
 
 
@@ -292,19 +327,28 @@ def page(title, active, body, build_id, root=""):
 <body>
 <div id="page">
 <table class="nav"><tr>{nav}</tr></table>
+<div id="view"><div id="body">
 {body}
+</div></div>
+<table class="nav" id="turn" style="display:none"><tr>
+<td><a id="back" href="#">Back page</a></td>
+<td id="count"></td>
+<td><a id="next" href="#">Next page</a></td>
+</tr></table>
 </div>
 <script type="text/javascript">var BUILD = "{build_id}", ROOT = "{root}";</script>
 <script type="text/javascript" src="{root}clock.js"></script>
+<script type="text/javascript" src="{root}pages.js"></script>
 </body>
 </html>
 """
 
 
-def weather_column(city, weather, today):
+def weather_cells(city, weather, today):
+    """(current conditions, forecast), stacked so a small screen can break between them."""
     head = f"<h2>{city['name']}</h2>"
     if not weather:
-        return head + "<p>Weather is unavailable right now.</p>"
+        return head + "<p>Weather is unavailable right now.</p>", ""
     alerts = "".join(f'<p class="alert">{esc(a)}</p>' for a in weather["alerts"])
     rows = "".join(
         f"<tr><td><b>{esc(p['name'])}</b><br>{esc(p['sky'])}"
@@ -314,50 +358,64 @@ def weather_column(city, weather, today):
     )
     return (
         f"{head}{alerts}<p class=temp>{weather['temp']}&deg;</p>"
-        f"<p class=sky>{esc(weather['sky'])}<br>Wind {esc(weather['wind'])}</p>"
+        f"<p class=sky>{esc(weather['sky'])}<br>Wind {esc(weather['wind'])}</p>",
+        f"<h3 class=small>{city['name']} forecast</h3>"
         f"<table class=outlook>{rows}</table>"
         f"<p class=small>Updated {stamp(weather['updated'], today)}</p>"
     )
 
 
-def dashboard(data, now):
-    columns = "".join(
-        f"<td>{weather_column(c, data[c['id']]['weather'], now.date())}</td>" for c in CITIES
-    )
-    return f"""<div class="masthead">The Daily Bugle</div>
-<div class="date" id="date">{long_date(now)}</div>
-<div class="clock" id="clock">{clock_time(now)}</div>
-<table class="cities"><tr>{columns}</tr></table>"""
-
-
-def news_page(data, now, chosen=None):
-    choices = [("news.html", "All", None)] + [
-        (f"news-{c['id']}.html", c["name"], c["id"]) for c in CITIES
+def city_tabs(home, everything, prefix, chosen, places=CITIES):
+    """Links that switch a page between all places and just one."""
+    choices = [(home, everything, None)] + [
+        (f"{prefix}-{c['id']}.html", c["name"], c["id"]) for c in places
     ]
     tabs = "".join(
         f'<td{" class=on" if cid == chosen else ""}><a href="{href}">{name}</a></td>'
         for href, name, cid in choices
     )
+    return f'<table class="nav sub"><tr>{tabs}</tr></table>'
+
+
+def dashboard(data, now, chosen=None):
+    cells = [
+        weather_cells(c, data[c["id"]]["weather"], now.date())
+        for c in CITIES if chosen in (None, c["id"])
+    ]
+    rows = "".join(
+        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in zip(*cells)
+    )
+    return f"""<div class="masthead">The Daily Bugle</div>
+<div class="date" id="date">{long_date(now)}</div>
+<div class="clock" id="clock">{clock_time(now)}</div>
+{city_tabs("index.html", "Both", "weather", chosen)}
+<table class="cities">{rows}</table>"""
+
+
+def news_page(data, now, chosen=None):
     stories = []
-    for city in CITIES:
-        if chosen in (None, city["id"]):
-            # The combined page takes half from each city so neither crowds out the other.
-            limit = STORIES_PER_CITY if chosen else STORIES_PER_CITY // 2
-            stories += [(city["name"], s) for s in data[city["id"]]["news"][:limit]]
+    for place in NEWS_SECTIONS:
+        if chosen in (None, place["id"]):
+            # The combined page takes an equal share from each place so none crowds out the rest.
+            limit = STORIES_PER_CITY if chosen else STORIES_PER_CITY // len(NEWS_SECTIONS)
+            news = data.get(place["id"], {}).get("news", [])
+            stories += [(place["name"], s) for s in news[:limit]]
     stories.sort(key=lambda pair: pair[1]["when"], reverse=True)
 
     rows = []
-    for city_name, s in stories:
-        label = f"{city_name} | " if chosen is None else ""
+    for place_name, s in stories:
+        label = f"{place_name} | " if chosen is None else ""
+        full = " | Full text" if s.get("text") else ""
         summary = f"<p>{esc(s['summary'])}</p>" if s["summary"] else ""
         rows.append(
             f'<div class="story"><h3><a href="{esc(s["link"])}">{esc(s["title"])}</a></h3>'
-            f'<p class="small">{label}{esc(s["source"])} | {stamp(s["when"], now.date())}</p>'
+            f'<p class="small">{label}{esc(s["source"])} | {stamp(s["when"], now.date())}{full}</p>'
             f"{summary}</div>"
         )
     body = "".join(rows) or "<p>No stories right now. The page will try again shortly.</p>"
+    tabs = city_tabs("news.html", "All", "news", chosen, NEWS_SECTIONS)
     return (
-        f'<h1>Local News</h1><table class="nav sub"><tr>{tabs}</tr></table>{body}'
+        f'<h1>News</h1>{tabs}{body}'
         f'<p class="small">Updated {long_date(now)}, {clock_time(now)}</p>'
     )
 
@@ -400,8 +458,11 @@ def build(out, data, now):
     write("index.html", "The Daily Bugle", "Today", dashboard(data, now))
     write("news.html", "News - The Daily Bugle", "News", news_page(data, now))
     for city in CITIES:
-        write(f"news-{city['id']}.html", f"{city['name']} News - The Daily Bugle", "News",
-              news_page(data, now, city["id"]))
+        write(f"weather-{city['id']}.html", f"{city['name']} Weather - The Daily Bugle", "Today",
+              dashboard(data, now, city["id"]))
+    for place in NEWS_SECTIONS:
+        write(f"news-{place['id']}.html", f"{place['name']} News - The Daily Bugle", "News",
+              news_page(data, now, place["id"]))
 
     today = now.date()
     published = [e for e in editions() if e[0] <= today]  # future files wait their turn

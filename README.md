@@ -6,9 +6,12 @@ News and weather for Richmond and Providence, in HTML simple enough for an old K
 
 | Page | What it shows |
 | --- | --- |
-| Today | Date, time, and weather for both cities |
-| News | Local headlines, for both cities or either one |
+| Today | Date, time, and weather, for both cities or either one |
+| News | Local headlines for each city, and a National tab of NPR stories that open in full on text.npr.org |
 | For You | The day's file from `content/for-you/`, with links to earlier days |
+
+Pages longer than the screen get Back page and Next page buttons (`static/pages.js`).
+With JavaScript off they scroll instead.
 
 ## Run it locally
 
@@ -28,4 +31,5 @@ GitHub pauses scheduled runs after 60 days without repo activity; any commit pre
 To publish a For You edition, add `content/for-you/YYYY-MM-DD.md` and push. The format
 is in [CLAUDE.md](CLAUDE.md).
 
-Weather comes from the National Weather Service. Headlines link to their publishers.
+Weather comes from the National Weather Service. Local headlines link to their publishers;
+NPR headlines link to text.npr.org, NPR's text-only site, which an old Kindle can read.
