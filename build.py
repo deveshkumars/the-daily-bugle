@@ -17,6 +17,7 @@ import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -68,6 +69,7 @@ STORIES_PER_CITY = 12
 STORIES_PER_SOURCE = 5  # stops one busy feed from filling the page
 MAX_STORY_AGE = dt.timedelta(days=5)
 SUMMARY_CHARS = 180
+PREVIEW_CHARS = 800  # National stories: an opening that fills about one Kindle screen
 
 
 # ---------- fetching ----------
@@ -166,13 +168,85 @@ def parse_feed(raw, source, now, text_only=False):
         stories.append({
             "title": title,
             "link": text_link or link,
-            "text": bool(text_link),
+            "page": link,
             "source": source,
             "when": min(when, now).astimezone(dt.timezone.utc).isoformat(),
             "summary": shorten(summary),
         })
     stories.sort(key=lambda s: s["when"], reverse=True)
     return stories[:STORIES_PER_SOURCE]
+
+
+class StoryText(HTMLParser):
+    """Paragraphs that sit directly in an NPR story's #storytext block.
+
+    Photo captions, related links and ads are nested deeper, so they are left out.
+    """
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+            "source", "track", "wbr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack, self.story, self.paragraphs, self.words = [], None, [], None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.VOID:
+            if tag == "br" and self.words is not None:
+                self.words.append(" ")
+            return
+        if self.story is None and dict(attrs).get("id") == "storytext":
+            self.story = len(self.stack)
+        self.stack.append(tag)
+        if tag == "p" and self.story is not None and len(self.stack) == self.story + 2:
+            self.words = []
+
+    def handle_endtag(self, tag):
+        if tag in self.VOID or tag not in self.stack:
+            return
+        while self.stack:
+            closed = self.stack.pop()
+            if closed == "p" and self.words is not None and len(self.stack) == self.story + 1:
+                text = plain("".join(self.words))
+                if text:
+                    self.paragraphs.append(text)
+                self.words = None
+            if self.story is not None and len(self.stack) <= self.story:
+                self.story = -10**9  # past the end of the story: collect nothing more
+            if closed == tag:
+                break
+
+    def handle_data(self, data):
+        if self.words is not None:
+            self.words.append(data)
+
+
+def opening(paragraphs, limit=PREVIEW_CHARS):
+    """The first paragraphs that fit in limit; the next one is shortened to fill the rest."""
+    kept, used = [], 0
+    for paragraph in paragraphs:
+        if used + len(paragraph) > limit:
+            if limit - used >= 150:  # enough room left to be worth reading
+                kept.append(shorten(paragraph, limit - used))
+            break
+        kept.append(paragraph)
+        used += len(paragraph)
+    return kept
+
+
+def add_previews(stories, previous):
+    """Give each story the opening of its article, reusing ones fetched before."""
+    known = {s["link"]: s["preview"] for s in previous if s.get("preview")}
+    for story in stories:
+        if story["link"] in known:
+            story["preview"] = known[story["link"]]
+            continue
+        try:
+            parser = StoryText()
+            parser.feed(fetch(story["page"], tries=2).decode("utf-8", "replace"))
+            story["preview"] = opening(parser.paragraphs)
+        except Exception as error:
+            print(f"  preview FAILED for {story['page']} ({error})")
+            story["preview"] = []
 
 
 def get_news(feeds, previous, text_only=False):
@@ -226,11 +300,10 @@ def gather():
             "news": get_news(city["feeds"], old.get("news", [])),
         }
     print(NATIONAL["name"])
-    data[NATIONAL["id"]] = {
-        "weather": None,
-        "news": get_news(NATIONAL["feeds"], previous.get(NATIONAL["id"], {}).get("news", []),
-                         NATIONAL["text_only"]),
-    }
+    old = previous.get(NATIONAL["id"], {}).get("news", [])
+    national = get_news(NATIONAL["feeds"], old, NATIONAL["text_only"])
+    add_previews(national, old)
+    data[NATIONAL["id"]] = {"weather": None, "news": national}
     return data
 
 
@@ -405,12 +478,16 @@ def news_page(data, now, chosen=None):
     rows = []
     for place_name, s in stories:
         label = f"{place_name} | " if chosen is None else ""
-        full = " | Full text" if s.get("text") else ""
-        summary = f"<p>{esc(s['summary'])}</p>" if s["summary"] else ""
+        # National stories can't be opened on the Kindle, so their own tab shows the opening
+        # of each article instead, one story to a screen.
+        preview = s.get("preview") if chosen == NATIONAL["id"] else None
+        paragraphs = preview or ([s["summary"]] if s["summary"] else [])
+        text = "".join(f"<p>{esc(paragraph)}</p>" for paragraph in paragraphs)
+        kind = "story alone" if preview else "story"
         rows.append(
-            f'<div class="story"><h3><a href="{esc(s["link"])}">{esc(s["title"])}</a></h3>'
-            f'<p class="small">{label}{esc(s["source"])} | {stamp(s["when"], now.date())}{full}</p>'
-            f"{summary}</div>"
+            f'<div class="{kind}"><h3><a href="{esc(s["link"])}">{esc(s["title"])}</a></h3>'
+            f'<p class="small">{label}{esc(s["source"])} | {stamp(s["when"], now.date())}</p>'
+            f"{text}</div>"
         )
     body = "".join(rows) or "<p>No stories right now. The page will try again shortly.</p>"
     tabs = city_tabs("news.html", "All", "news", chosen, NEWS_SECTIONS)
