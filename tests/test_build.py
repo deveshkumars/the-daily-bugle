@@ -49,6 +49,72 @@ class Feed(unittest.TestCase):
         self.assertEqual(self.parse(f"<title>T</title><link>javascript:x</link>{ok}"), [])
 
 
+class TextVersions(unittest.TestCase):
+    def test_npr_stories_map_to_text_npr_org(self):
+        cases = {
+            "https://www.npr.org/2026/12/21/nx-s1-6087207/congress-nvidia-bill":
+                "https://text.npr.org/nx-s1-6087207",
+            "https://www.npr.org/sections/health/2023/01/05/1147000000/flu":
+                "https://text.npr.org/1147000000",
+            "https://www.npr.org/sections/the-picture-show/2026/12/21/g-s1-159407/images": None,
+            "https://www.npr.org/sections/news/": None,
+            "https://www.wric.com/2026/12/21/123456789/story": None,
+        }
+        for link, expected in cases.items():
+            self.assertEqual(build.text_version(link), expected, link)
+
+    def test_text_only_feed_skips_stories_without_a_text_copy(self):
+        raw = ("<rss><channel>"
+               "<item><title>A</title><link>https://www.npr.org/2026/12/20/nx-s1-1/a</link>"
+               "<pubDate>Sun, 20 Dec 2026 10:00:00 GMT</pubDate></item>"
+               "<item><title>B</title><link>https://www.npr.org/2026/12/20/g-s1-2/b</link>"
+               "<pubDate>Sun, 20 Dec 2026 10:00:00 GMT</pubDate></item>"
+               "</channel></rss>").encode()
+        now = dt.datetime(2026, 12, 20, 12, tzinfo=dt.timezone.utc)
+        story, = build.parse_feed(raw, "NPR", now, text_only=True)
+        self.assertEqual((story["link"], story["text"]), ("https://text.npr.org/nx-s1-1", True))
+        self.assertEqual(len(build.parse_feed(raw, "NPR", now)), 2)
+
+
+class NewsPage(unittest.TestCase):
+    now = dt.datetime(2026, 12, 20, 12, tzinfo=build.EASTERN)
+
+    def story(self, title, hour, text=False):
+        return {"title": title, "link": "https://x.com/" + title, "source": "Src",
+                "when": f"2026-12-20T{hour:02d}:00:00+00:00", "summary": "", "text": text}
+
+    def test_all_tab_shares_space_and_national_has_its_own(self):
+        data = {p["id"]: {"weather": None, "news": [self.story(f"{p['id']}{i}", 10, True)
+                                                    for i in range(10)]}
+                for p in build.NEWS_SECTIONS}
+        everything = build.news_page(data, self.now)
+        for place in build.NEWS_SECTIONS:
+            self.assertEqual(everything.count(f"{place['name']} | Src"), 4)
+        national = build.news_page(data, self.now, "national")
+        self.assertIn('<td class=on><a href="news-national.html">National</a></td>', national)
+        self.assertEqual(national.count('class="story"'), 10)
+        self.assertIn("| Full text", national)
+
+    def test_older_data_without_national_still_builds(self):
+        data = {c["id"]: {"weather": None, "news": []} for c in build.CITIES}
+        self.assertIn("No stories right now", build.news_page(data, self.now, "national"))
+
+
+class Dashboard(unittest.TestCase):
+    now = dt.datetime(2026, 12, 20, 12, tzinfo=build.EASTERN)
+    data = {c["id"]: {"weather": None, "news": []} for c in build.CITIES}
+
+    def test_shows_both_cities_or_the_chosen_one(self):
+        both = build.dashboard(self.data, self.now)
+        self.assertIn("<h2>Richmond</h2>", both)
+        self.assertIn("<h2>Providence</h2>", both)
+        one = build.dashboard(self.data, self.now, "providence")
+        self.assertNotIn("<h2>Richmond</h2>", one)
+        self.assertIn("<h2>Providence</h2>", one)
+        self.assertIn('<td class=on><a href="weather-providence.html">', one)
+        self.assertIn('<td><a href="weather-richmond.html">', one)
+
+
 class Editions(unittest.TestCase):
     def test_every_edition_is_named_for_its_date(self):
         names = [p.stem for p in build.FOR_YOU.glob("*.md")]

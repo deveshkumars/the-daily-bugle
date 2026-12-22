@@ -1,7 +1,7 @@
 /* E-ink: pure black on white, no grays, no animation.
    Old Kindle WebKit: tables instead of flexbox or grid, px instead of rem, no variables. */
 body { margin: 0; background: #fff; color: #000; font: 20px/1.35 Georgia, serif; }
-#page { max-width: 760px; margin: 0 auto; padding: 8px 12px 24px; }
+#page { max-width: 760px; margin: 0 auto; padding: 8px 12px; }
 a { color: #000; }
 p { margin: 6px 0; }
 table { width: 100%; border-collapse: collapse; }
@@ -15,6 +15,11 @@ td { padding: 0; vertical-align: top; }
 .sub { margin-bottom: 8px; }
 .sub a { padding: 7px 2px; font-size: 18px; }
 
+/* Set by pages.js when a page is longer than the screen. */
+.paged { overflow: hidden; }
+.paged #body { position: relative; overflow: hidden; }
+#turn td { vertical-align: middle; }
+
 .masthead { margin-top: 10px; font-size: 44px; line-height: 1.1; font-weight: bold; text-align: center; }
 .date { margin-top: 6px; border-top: 4px solid #000; border-bottom: 1px solid #000; padding: 4px 0; text-align: center; }
 .clock { font-size: 88px; line-height: 1.15; font-weight: bold; text-align: center; }
@@ -22,6 +27,7 @@ td { padding: 0; vertical-align: top; }
 .cities { table-layout: fixed; border-top: 4px solid #000; }
 .cities > tbody > tr > td { padding: 6px 12px 0 0; }
 .cities > tbody > tr > td + td { padding: 6px 0 0 12px; border-left: 1px solid #000; }
+.cities > tbody > tr > td:only-child { padding-right: 0; }
 .temp { margin: 0; font-size: 64px; line-height: 1; font-weight: bold; }
 .outlook td { border-top: 1px solid #000; padding: 4px 0; font-size: 17px; line-height: 1.25; }
 .outlook .deg { width: 48px; font-size: 24px; font-weight: bold; text-align: right; }
